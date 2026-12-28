@@ -139,8 +139,17 @@ def _print_validation(result: BsiValidationResult, output_format: _Format) -> No
 
 @app.command()
 def build(
-    tag: Annotated[str, typer.Option("--tag")],
-    supplier: Annotated[str, typer.Option("--supplier")],
+    tag: Annotated[str, typer.Option("--tag", help="Release tag (e.g. v1.0.0).")],
+    supplier: Annotated[
+        str,
+        typer.Option("--supplier", help="Manufacturer name or 'Name <email|https://url>'."),
+    ],
+    supplier_email: Annotated[
+        str | None, typer.Option("--supplier-email", help="Manufacturer contact email.")
+    ] = None,
+    supplier_url: Annotated[
+        str | None, typer.Option("--supplier-url", help="Manufacturer website or repo URL.")
+    ] = None,
     project_dir: Annotated[Path, typer.Option("--dir")] = Path("."),
     archive_dir: Annotated[Path, typer.Option("--archive-dir")] = Path("sbom-archive"),
     product_name: Annotated[str | None, typer.Option("--product-name")] = None,
@@ -159,7 +168,9 @@ def build(
         sbom = build_cyclonedx_sbom(
             project_dir,
             tag=tag,
-            supplier=parse_supplier(supplier),
+            supplier=parse_supplier(
+                supplier, email=supplier_email, url=supplier_url, project_dir=project_dir
+            ),
             commit_sha=commit_sha or None,
             product_name=product_name,
             artifact_path=artifact,

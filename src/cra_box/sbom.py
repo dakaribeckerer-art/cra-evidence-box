@@ -38,18 +38,122 @@ class SbomError(ValueError):
     """Raised when an SBOM cannot be read or built from the supplied data."""
 
 
-def parse_supplier(raw: str) -> SupplierInfo:
-    """Parse a supplier name with an optional angle-bracketed email address."""
+def _normalize_contact_url(candidate: str) -> str | None:
+    cleaned = candidate.strip()
+    if cleaned.startswith("git+"):
+        cleaned = cleaned[4:]
+    if cleaned.startswith(("http://", "https://")) and not any(ch.isspace() for ch in cleaned):
+        if cleaned.endswith(".git") and "github.com/" in cleaned:
+            cleaned = cleaned[:-4]
+        return cleaned
+    return None
+
+
+def _normalize_contact_email(candidate: str) -> str | None:
+    cleaned = candidate.strip()
+    if re.fullmatch(r"[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+", cleaned):
+        return cleaned
+    return None
+
+
+def _discover_project_contact(project_dir: Path) -> tuple[str | None, str | None]:
+    meta = _project_metadata(project_dir)
+    email: str | None = None
+    url: str | None = None
+
+    urls = _object(meta.get("urls"))
+    for key in ("Homepage", "homepage", "Repository", "repository", "Documentation", *urls.keys()):
+        cand = _normalize_contact_url(_string(urls.get(key)))
+        if cand:
+            url = cand
+            break
+
+    for people_key in ("authors", "maintainers"):
+        people = meta.get(people_key)
+        if isinstance(people, list):
+            for person in people:
+                cand_email = _normalize_contact_email(_string(_object(person).get("email")))
+                if cand_email:
+                    email = cand_email
+                    break
+        if email:
+            break
+
+    pkg_json = project_dir / "package.json"
+    if (email is None or url is None) and pkg_json.is_file():
+        pkg = _read_json(_read_text(pkg_json), str(pkg_json))
+        if url is None:
+            url = _normalize_contact_url(_string(pkg.get("homepage")))
+        if url is None:
+            repo_field = pkg.get("repository")
+            repo_raw = _string(repo_field) or _string(_object(repo_field).get("url"))
+            url = _normalize_contact_url(repo_raw)
+        if email is None:
+            author_field = pkg.get("author")
+            if isinstance(author_field, dict):
+                email = _normalize_contact_email(_string(_object(author_field).get("email")))
+                if url is None:
+                    url = _normalize_contact_url(_string(_object(author_field).get("url")))
+            elif isinstance(author_field, str) and "<" in author_field and ">" in author_field:
+                m_em = re.search(r"<\s*([^<>\s]+@[^<>\s]+)\s*>", author_field)
+                if m_em:
+                    email = _normalize_contact_email(m_em.group(1))
+
+    return email, url
+
+
+def parse_supplier(
+    raw: str,
+    *,
+    email: str | None = None,
+    url: str | None = None,
+    project_dir: Path | None = None,
+) -> SupplierInfo:
+    """Parse a supplier name with optional inline/explicit email or URL and manifest fallback."""
+    parsed_email: str | None = None
+    parsed_url: str | None = None
     if "<" in raw or ">" in raw:
-        match = re.fullmatch(r"\s*([^<>]*)<\s*([^<>\s]+@[^<>\s]+)\s*>\s*", raw)
+        match = re.fullmatch(r"\s*([^<>]*)<\s*([^<>\s]+)\s*>\s*", raw)
         if match is None:
-            raise SbomError("Expected a supplier name or a supplier name with an email")
-        name, email = match.groups()
+            raise SbomError("Expected a supplier name or 'Name <email|https://url>'")
+        name, bracketed = match.groups()
+        if bracketed.startswith(("http://", "https://")):
+            parsed_url = _normalize_contact_url(bracketed)
+            if parsed_url is None:
+                raise SbomError(f"Invalid supplier URL: {bracketed}")
+        elif "@" in bracketed:
+            parsed_email = bracketed
+        else:
+            raise SbomError("Expected a supplier name or a supplier name with an email or URL")
     else:
-        name, email = raw, None
+        name = raw
+
     if not name.strip():
         raise SbomError("Supplier name must not be empty")
-    return SupplierInfo(name=name.strip(), email=email)
+
+    if email is not None:
+        checked_email = _normalize_contact_email(email)
+        if checked_email is None:
+            raise SbomError(f"Invalid supplier email: {email}")
+        parsed_email = checked_email
+
+    if url is not None:
+        checked_url = _normalize_contact_url(url)
+        if checked_url is None:
+            raise SbomError(f"Invalid supplier URL: {url}")
+        parsed_url = checked_url
+
+    if (
+        parsed_email is None
+        and parsed_url is None
+        and project_dir is not None
+        and project_dir.is_dir()
+    ):
+        disc_email, disc_url = _discover_project_contact(project_dir)
+        parsed_email = disc_email
+        parsed_url = disc_url
+
+    return SupplierInfo(name=name.strip(), email=parsed_email, url=parsed_url)
 
 
 def compute_file_sha512(path: Path) -> str:
