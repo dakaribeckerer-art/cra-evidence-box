@@ -1,0 +1,8 @@
+name: "CRA-Evidence-in-a-Box"
+description: "Continuous CycloneDX 1.6 / BSI TR-03183-2 v2.1.0 SBOM, OpenVEX, and 24h ENISA Art. 14 Watchdog"
+runs:
+  using: "composite"
+  steps:
+    - name: Placeholder
+      shell: bash
+      run: echo "cra-box"
